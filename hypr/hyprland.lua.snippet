@@ -1,0 +1,12 @@
+-- Hyprland Lua config (~/.config/hypr/hyprland.lua) snippet for hypr-kvm
+
+-- 1. Inside hl.on("hyprland.start", function() ... end):
+hl.exec_cmd("systemctl --user start lan-mouse.service")
+
+-- 2. Inside your KEYBINDINGS section (assuming `local mainMod = "SUPER"`):
+-- Toggle monitor HDMI input (+ sync peripherals when not paused)
+hl.bind(mainMod .. " + SHIFT + M", hl.dsp.exec_cmd(os.getenv("HOME") .. "/.local/bin/scripts/hdmi-switch toggle"))
+-- Temporarily pause/resume automatic KVM + monitor switching
+hl.bind(mainMod .. " + SHIFT + P", hl.dsp.exec_cmd(os.getenv("HOME") .. "/.local/bin/scripts/hdmi-switch pause-toggle"))
+-- Quick recovery bind to restart lan-mouse service
+hl.bind(mainMod .. " + SHIFT + R", hl.dsp.exec_cmd("systemctl --user restart lan-mouse.service"))

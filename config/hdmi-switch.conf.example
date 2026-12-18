@@ -1,0 +1,28 @@
+# Machine-specific overrides for hdmi-switch and lan-mouse-kvm
+# Copy to ~/.config/hdmi-switch.conf (or let install.sh auto-generate it)
+
+# Monitor I2C bus and serial number (run `ddcutil detect` to find yours)
+MONITOR_BUS="0"
+MONITOR_SN="YOUR_MONITOR_SERIAL"
+
+# VCP code 0x60 input source values (run `ddcutil capabilities | grep -A 8 "Feature: 60"`)
+# Standard Dell/MCCS values: 0x11 = HDMI-1, 0x12 = HDMI-2, 0x0f = DisplayPort-1
+HDMI1_CODE="0x11"
+HDMI2_CODE="0x12"
+PC_CODE="$HDMI1_CODE"
+MAC_CODE="$HDMI2_CODE"
+PC_CODE_DEC="17"
+MAC_CODE_DEC="18"
+
+# Screen-edge coordinates matching your lan-mouse client position
+# Left edge (1920x1080):  EDGE_WARP_X="0",    EDGE_WARP_Y="540"
+# Right edge (1920x1080): EDGE_WARP_X="1919", EDGE_WARP_Y="540"
+EDGE_WARP_X="0"
+EDGE_WARP_Y="540"
+
+# Seconds to wait for HDMI hotplug blink before warping cursor into lan-mouse capture
+# WARP_HOTPLUG_DELAY="1.5"
+
+# Optional: only needed if your monitor ignores DDC/CI on its inactive HDMI port
+# MAC_SSH_HOST="your-mac-user@macbook.local"
+# MAC_M1DDC_BIN="/opt/homebrew/bin/m1ddc"

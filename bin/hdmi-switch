@@ -1,0 +1,213 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+# Default DDC/CI settings (override per-machine in ~/.config/hdmi-switch.conf)
+MONITOR_SN=""
+MONITOR_BUS=""
+VCP_INPUT="60"
+HDMI1_CODE="0x11"
+HDMI2_CODE="0x12"
+
+# Port mapping: PC = HDMI-1 (0x11 / 17), Secondary/Mac = HDMI-2 (0x12 / 18)
+PC_CODE="$HDMI1_CODE"
+MAC_CODE="$HDMI2_CODE"
+PC_CODE_DEC="17"
+MAC_CODE_DEC="18"
+
+# Edge coordinates for lan-mouse cursor warp (left edge by default)
+EDGE_WARP_X="0"
+EDGE_WARP_Y="540"
+WARP_HOTPLUG_DELAY="${HDMI_WARP_DELAY:-1.5}"
+
+PAUSE_FILE="/tmp/kvm-sync.paused"
+LOCK_FILE="/tmp/hdmi-switch.lock"
+COOLDOWN_SECS="${HDMI_SWITCH_COOLDOWN:-2}"
+SERVICE_NAME="lan-mouse.service"
+
+# Load user/machine overrides if present
+CONF_FILE="${XDG_CONFIG_HOME:-$HOME/.config}/hdmi-switch.conf"
+if [[ -f "$CONF_FILE" ]]; then
+  # shellcheck source=/dev/null
+  source "$CONF_FILE"
+fi
+
+notify() {
+  if [[ -n "${WAYLAND_DISPLAY:-}${DISPLAY:-}" ]] && command -v notify-send >/dev/null 2>&1; then
+    notify-send -t 2000 "Monitor / KVM" "$1" || true
+  fi
+}
+
+is_paused() {
+  [[ -f "$PAUSE_FILE" ]]
+}
+
+check_cooldown() {
+  local dir="$1"
+  local file="/tmp/hdmi-switch-${dir}.last"
+  local now last
+  now="$(date +%s)"
+  if [[ -f "$file" ]]; then
+    last="$(cat "$file" 2>/dev/null || echo 0)"
+    if (( now - last < COOLDOWN_SECS )); then
+      exit 0
+    fi
+  fi
+  echo "$now" > "$file"
+}
+
+ddc_run() {
+  if [[ -n "${MONITOR_BUS:-}" ]]; then
+    if [[ -n "${MONITOR_SN:-}" ]]; then
+      ddcutil --bus "$MONITOR_BUS" "$@" 2>/dev/null || ddcutil --sn "$MONITOR_SN" "$@"
+    else
+      ddcutil --bus "$MONITOR_BUS" "$@"
+    fi
+  elif [[ -n "${MONITOR_SN:-}" ]]; then
+    ddcutil --sn "$MONITOR_SN" "$@"
+  else
+    ddcutil "$@"
+  fi
+}
+
+get_current_code() {
+  ddc_run --terse getvcp "$VCP_INPUT" | awk '{print tolower($NF)}'
+}
+
+set_input() {
+  local target="$1"
+  local label="$2"
+  local cur target_short
+  target_short="${target#0}"
+  cur="$(get_current_code 2>/dev/null || true)"
+  if [[ "$cur" == "${target,,}" || "$cur" == "${target_short,,}" ]]; then
+    return 0
+  fi
+  notify "Switching to $label..."
+  ddc_run --noverify setvcp "$VCP_INPUT" "$target"
+}
+
+move_cursor() {
+  local sig="$1" x="$2" y="$3"
+  # Support both Hyprland Lua (hl.dsp.cursor.move) and classic movecursor syntax
+  if ! HYPRLAND_INSTANCE_SIGNATURE="$sig" hyprctl dispatch "hl.dsp.cursor.move({ x = $x, y = $y })" >/dev/null 2>&1; then
+    HYPRLAND_INSTANCE_SIGNATURE="$sig" hyprctl dispatch movecursor "$x" "$y" >/dev/null 2>&1 || true
+  fi
+}
+
+warp_to_mac_edge() {
+  if is_paused; then
+    return 0
+  fi
+  local sig="${HYPRLAND_INSTANCE_SIGNATURE:-}"
+  if [[ -z "$sig" ]]; then
+    local runtime_dir="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}"
+    sig="$(ls -t "$runtime_dir/hypr" 2>/dev/null | head -n 1 || true)"
+  fi
+  if [[ -n "$sig" ]] && command -v hyprctl >/dev/null 2>&1; then
+    # Wait for HDMI hotplug blink to settle before entering layer-shell capture
+    sleep "$WARP_HOTPLUG_DELAY"
+    local approach_x=10
+    if (( EDGE_WARP_X > 10 )); then
+      approach_x=$(( EDGE_WARP_X - 10 ))
+    fi
+    move_cursor "$sig" "$approach_x" "$EDGE_WARP_Y"
+    sleep 0.05
+    move_cursor "$sig" "$EDGE_WARP_X" "$EDGE_WARP_Y"
+  fi
+}
+
+cmd="${1:-toggle}"
+flag="${2:-}"
+
+# Pause/resume commands do not need the I2C lock
+case "$cmd" in
+  pause)
+    touch "$PAUSE_FILE"
+    systemctl --user stop "$SERVICE_NAME" 2>/dev/null || true
+    notify "KVM Auto-Sync: PAUSED (independent peripherals)"
+    echo "KVM Auto-Sync: PAUSED"
+    exit 0
+    ;;
+  resume)
+    rm -f "$PAUSE_FILE"
+    systemctl --user start "$SERVICE_NAME" 2>/dev/null || true
+    notify "KVM Auto-Sync: RESUMED"
+    echo "KVM Auto-Sync: ACTIVE"
+    exit 0
+    ;;
+  pause-toggle)
+    if is_paused; then
+      exec "$0" resume
+    else
+      exec "$0" pause
+    fi
+    ;;
+esac
+
+# Serialize I2C/DDC calls
+exec 9>"$LOCK_FILE"
+flock -n 9 || exit 0
+
+case "$cmd" in
+  status)
+    cur="$(get_current_code)"
+    case "$cur" in
+      x11|0x11) input_str="HDMI 1 (0x11) [PC]" ;;
+      x12|0x12) input_str="HDMI 2 (0x12) [Mac]" ;;
+      *) input_str="Unknown ($cur)" ;;
+    esac
+    if is_paused; then
+      kvm_str="PAUSED"
+    elif systemctl --user is-active --quiet "$SERVICE_NAME"; then
+      kvm_str="ACTIVE"
+    else
+      kvm_str="STOPPED"
+    fi
+    echo "$input_str | KVM Sync: $kvm_str"
+    ;;
+  hdmi1)
+    set_input "$HDMI1_CODE" "HDMI 1 (PC)"
+    ;;
+  hdmi2)
+    set_input "$HDMI2_CODE" "HDMI 2 (Mac)"
+    ;;
+  mac)
+    if [[ "$flag" == "--no-warp" ]]; then
+      is_paused && exit 0
+      check_cooldown "mac"
+    fi
+    set_input "$MAC_CODE" "HDMI 2 (Mac)"
+    if [[ "$flag" != "--no-warp" ]]; then
+      warp_to_mac_edge
+    fi
+    ;;
+  pc)
+    if [[ "$flag" == "--no-warp" ]]; then
+      is_paused && exit 0
+      check_cooldown "pc"
+    fi
+    if ! set_input "$PC_CODE" "HDMI 1 (PC)" 2>/dev/null; then
+      if [[ -n "${MAC_SSH_HOST:-}" ]]; then
+        ssh -o ConnectTimeout=2 "$MAC_SSH_HOST" "${MAC_M1DDC_BIN:-/opt/homebrew/bin/m1ddc} set input $PC_CODE_DEC"
+      else
+        echo "Failed to switch to PC via local DDC/CI." >&2
+        exit 1
+      fi
+    fi
+    ;;
+  toggle)
+    cur="$(get_current_code)"
+    if [[ "$cur" == "x11" || "$cur" == "0x11" ]]; then
+      set_input "$MAC_CODE" "HDMI 2 (Mac)"
+      if [[ "$flag" != "--no-warp" ]]; then
+        warp_to_mac_edge
+      fi
+    else
+      set_input "$PC_CODE" "HDMI 1 (PC)"
+    fi
+    ;;
+  *)
+    echo "Usage: $(basename "$0") [toggle|status|hdmi1|hdmi2|pc|mac|pause|resume|pause-toggle] [--no-warp]" >&2
+    exit 1
+    ;;
+esac

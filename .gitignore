@@ -1,0 +1,8 @@
+# Never commit private keys, certs, or machine-specific runtime configs
+*.pem
+*.key
+*.crt
+config.toml
+hdmi-switch.conf
+.DS_Store
+*.log

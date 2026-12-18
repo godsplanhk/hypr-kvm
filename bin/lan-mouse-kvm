@@ -1,0 +1,84 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+SCRIPT_DIR="$(cd "$(dirname "$(readlink -f "$0")")" && pwd)"
+PAUSE_FILE="/tmp/kvm-sync.paused"
+SWITCH_BIN="${HDMI_SWITCH_BIN:-$SCRIPT_DIR/hdmi-switch}"
+EDGE_WARP_X="0"
+EDGE_WARP_Y="540"
+
+CONF_FILE="${XDG_CONFIG_HOME:-$HOME/.config}/hdmi-switch.conf"
+if [[ -f "$CONF_FILE" ]]; then
+  # shellcheck source=/dev/null
+  source "$CONF_FILE"
+fi
+
+RECAPTURE_UNTIL=0
+NEED_RECAPTURE=0
+CONNECT_WAIT_UNTIL=0
+
+move_cursor() {
+  local sig="$1" x="$2" y="$3"
+  if ! HYPRLAND_INSTANCE_SIGNATURE="$sig" hyprctl dispatch "hl.dsp.cursor.move({ x = $x, y = $y })" >/dev/null 2>&1; then
+    HYPRLAND_INSTANCE_SIGNATURE="$sig" hyprctl dispatch movecursor "$x" "$y" >/dev/null 2>&1 || true
+  fi
+}
+
+reenter_mac() {
+  local delay="${1:-0.3}"
+  sleep "$delay"
+  [[ -f "$PAUSE_FILE" ]] && return 0
+  local runtime_dir="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}"
+  local sig
+  sig="$(ls -t "$runtime_dir/hypr" 2>/dev/null | head -n 1 || true)"
+  [[ -z "$sig" ]] && return 0
+
+  local approach_x=10
+  if (( EDGE_WARP_X > 10 )); then
+    approach_x=$(( EDGE_WARP_X - 10 ))
+  fi
+  move_cursor "$sig" "$approach_x" "$EDGE_WARP_Y"
+  sleep 0.05
+  move_cursor "$sig" "$EDGE_WARP_X" "$EDGE_WARP_Y"
+}
+
+while IFS= read -r line; do
+  printf '%s\n' "$line"
+  if [[ -f "$PAUSE_FILE" ]]; then
+    continue
+  fi
+  now="$(date +%s)"
+  case "$line" in
+    *"releasing capture: not connected"*)
+      CONNECT_WAIT_UNTIL=$(( now + 10 ))
+      ;;
+    *"client (0) connected @"*)
+      if (( now <= CONNECT_WAIT_UNTIL )); then
+        CONNECT_WAIT_UNTIL=0
+        reenter_mac 0.2 &
+      fi
+      ;;
+    *"entering client 0"*)
+      RECAPTURE_UNTIL=$(( now + 6 ))
+      NEED_RECAPTURE=0
+      ;;
+    *"compositor released mouse"*)
+      if (( now <= RECAPTURE_UNTIL )); then
+        NEED_RECAPTURE=1
+        reenter_mac 0.35 &
+      fi
+      ;;
+    *'using outputs: ["'*']'*)
+      if [[ "$line" != *'"FALLBACK"'* ]] && (( NEED_RECAPTURE == 1 && now <= RECAPTURE_UNTIL )); then
+        NEED_RECAPTURE=0
+        reenter_mac 0.35 &
+      fi
+      ;;
+    *"entered this device"*|*"releasing capture: release-bind pressed"*)
+      RECAPTURE_UNTIL=0
+      NEED_RECAPTURE=0
+      CONNECT_WAIT_UNTIL=0
+      "$SWITCH_BIN" pc --no-warp >/dev/null 2>&1 &
+      ;;
+  esac
+done < <(stdbuf -oL -eL lan-mouse daemon 2>&1) || true

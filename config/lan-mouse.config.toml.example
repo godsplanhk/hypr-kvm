@@ -1,0 +1,24 @@
+# Lan Mouse v0.11.0 configuration for Arch Linux / Hyprland
+# Copy to ~/.config/lan-mouse/config.toml and fill in your peer's IP & fingerprint
+
+port = 4242
+capture_backend = "layer-shell"
+emulation_backend = "wlroots"
+
+# Chord to release PC keyboard/mouse from the remote machine and auto-switch monitor back to PC
+release_bind = [
+    "KeyLeftCtrl",
+    "KeyLeftAlt",
+    "KeyBackspace",
+]
+
+[[clients]]
+hostname = "macbook.local"
+ips = ["192.168.1.X"]
+position = "left"
+activate_on_startup = true
+enter_hook = "$HOME/.local/bin/scripts/hdmi-switch mac --no-warp"
+
+[authorized_fingerprints]
+# Paste your remote device's SHA-256 fingerprint here (lowercase, colon-separated):
+# "aa:bb:cc:dd:ee:ff:..." = "mac"

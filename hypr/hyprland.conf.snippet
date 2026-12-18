@@ -1,0 +1,9 @@
+# Classic Hyprland config (~/.config/hypr/hyprland.conf) snippet for hypr-kvm
+
+# 1. Autostart the KVM sync service
+exec-once = systemctl --user start lan-mouse.service
+
+# 2. Keybindings (assuming $mainMod = SUPER)
+bind = $mainMod SHIFT, M, exec, ~/.local/bin/scripts/hdmi-switch toggle
+bind = $mainMod SHIFT, P, exec, ~/.local/bin/scripts/hdmi-switch pause-toggle
+bind = $mainMod SHIFT, R, exec, systemctl --user restart lan-mouse.service
