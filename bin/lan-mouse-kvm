@@ -42,6 +42,20 @@ reenter_mac() {
   move_cursor "$sig" "$EDGE_WARP_X" "$EDGE_WARP_Y"
 }
 
+RUNTIME_DIR="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}"
+if [[ -z "${WAYLAND_DISPLAY:-}" ]]; then
+  echo "lan-mouse-kvm: WAYLAND_DISPLAY is not set; waiting for a Wayland session." >&2
+  exit 1
+fi
+for _ in $(seq 1 50); do
+  [[ -S "$RUNTIME_DIR/$WAYLAND_DISPLAY" ]] && break
+  sleep 0.1
+done
+if [[ ! -S "$RUNTIME_DIR/$WAYLAND_DISPLAY" ]]; then
+  echo "lan-mouse-kvm: Wayland socket $RUNTIME_DIR/$WAYLAND_DISPLAY not found." >&2
+  exit 1
+fi
+
 while IFS= read -r line; do
   printf '%s\n' "$line"
   if [[ -f "$PAUSE_FILE" ]]; then

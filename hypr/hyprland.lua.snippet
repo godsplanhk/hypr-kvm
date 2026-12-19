@@ -1,7 +1,7 @@
 -- Hyprland Lua config (~/.config/hypr/hyprland.lua) snippet for hypr-kvm
 
 -- 1. Inside hl.on("hyprland.start", function() ... end):
-hl.exec_cmd("systemctl --user start lan-mouse.service")
+hl.exec_cmd("systemctl --user import-environment WAYLAND_DISPLAY HYPRLAND_INSTANCE_SIGNATURE DISPLAY XDG_CURRENT_DESKTOP && systemctl --user start lan-mouse.service")
 
 -- 2. Inside your KEYBINDINGS section (assuming `local mainMod = "SUPER"`):
 -- Toggle monitor HDMI input (+ sync peripherals when not paused)

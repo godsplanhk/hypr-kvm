@@ -1,7 +1,7 @@
 # Classic Hyprland config (~/.config/hypr/hyprland.conf) snippet for hypr-kvm
 
 # 1. Autostart the KVM sync service
-exec-once = systemctl --user start lan-mouse.service
+exec-once = systemctl --user import-environment WAYLAND_DISPLAY HYPRLAND_INSTANCE_SIGNATURE DISPLAY XDG_CURRENT_DESKTOP && systemctl --user start lan-mouse.service
 
 # 2. Keybindings (assuming $mainMod = SUPER)
 bind = $mainMod SHIFT, M, exec, ~/.local/bin/scripts/hdmi-switch toggle

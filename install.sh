@@ -109,7 +109,11 @@ else
 fi
 
 echo "==> Starting lan-mouse.service"
-systemctl --user enable --now lan-mouse.service 2>/dev/null || systemctl --user restart lan-mouse.service || true
+systemctl --user disable lan-mouse.service 2>/dev/null || true
+systemctl --user enable lan-mouse.service
+if systemctl --user show-environment 2>/dev/null | grep -q '^WAYLAND_DISPLAY='; then
+  systemctl --user restart lan-mouse.service || true
+fi
 
 echo ""
 echo "============================================================"
