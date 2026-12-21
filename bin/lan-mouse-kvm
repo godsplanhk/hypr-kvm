@@ -6,6 +6,9 @@ PAUSE_FILE="/tmp/kvm-sync.paused"
 SWITCH_BIN="${HDMI_SWITCH_BIN:-$SCRIPT_DIR/hdmi-switch}"
 EDGE_WARP_X="0"
 EDGE_WARP_Y="540"
+PEER_CLIENT_ID="${PEER_CLIENT_ID:-0}"
+PEER_HOST="${PEER_HOST:-}"
+LAN_MOUSE_CONF="${XDG_CONFIG_HOME:-$HOME/.config}/lan-mouse/config.toml"
 
 CONF_FILE="${XDG_CONFIG_HOME:-$HOME/.config}/hdmi-switch.conf"
 if [[ -f "$CONF_FILE" ]]; then
@@ -13,9 +16,120 @@ if [[ -f "$CONF_FILE" ]]; then
   source "$CONF_FILE"
 fi
 
+RUNTIME_DIR="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}"
+IP_STATE_FILE="$RUNTIME_DIR/lan-mouse-kvm-client-${PEER_CLIENT_ID}.ip"
+rm -f "$IP_STATE_FILE"
+
 RECAPTURE_UNTIL=0
 NEED_RECAPTURE=0
 CONNECT_WAIT_UNTIL=0
+LAST_RESOLVE_TS=0
+
+get_peer_host() {
+  if [[ -n "$PEER_HOST" ]]; then
+    printf '%s\n' "$PEER_HOST"
+    return 0
+  fi
+  [[ -f "$LAN_MOUSE_CONF" ]] || return 1
+  awk -F'"' '/^[[:space:]]*host_?name[[:space:]]*=/ {print $2; exit}' "$LAN_MOUSE_CONF"
+}
+
+resolve_peer_ipv4() {
+  local host="$1" ip=""
+  [[ -n "$host" ]] || return 1
+  ip="$(getent ahostsv4 "$host" 2>/dev/null | awk '{print $1; exit}' || true)"
+  if [[ -n "$ip" ]]; then
+    printf '%s\n' "$ip"
+    return 0
+  fi
+  if [[ "$host" == *.local ]] && command -v python3 >/dev/null 2>&1; then
+    python3 - "$host" <<'PY' 2>/dev/null || true
+import socket, struct, sys
+
+target = sys.argv[1].rstrip(".").lower()
+qname = b"".join(bytes([len(p)]) + p.encode() for p in target.split(".")) + b"\x00"
+pkt = b"\x00\x00\x00\x00\x00\x01\x00\x00\x00\x00\x00\x00" + qname + struct.pack("!HH", 1, 0x8001)
+
+def parse_name(data, offset):
+    labels = []
+    jumped = False
+    orig = offset
+    seen = set()
+    while offset < len(data) and offset not in seen:
+        seen.add(offset)
+        length = data[offset]
+        if length == 0:
+            offset += 1
+            break
+        if (length & 0xC0) == 0xC0:
+            if offset + 1 >= len(data):
+                break
+            ptr = ((length & 0x3F) << 8) | data[offset + 1]
+            if not jumped:
+                orig = offset + 2
+                jumped = True
+            offset = ptr
+        else:
+            labels.append(data[offset + 1 : offset + 1 + length].decode("utf-8", "replace"))
+            offset += 1 + length
+    return ".".join(labels).rstrip(".").lower(), (orig if jumped else offset)
+
+s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM, socket.IPPROTO_UDP)
+s.settimeout(1.5)
+try:
+    s.sendto(pkt, ("224.0.0.251", 5353))
+    data, _ = s.recvfrom(4096)
+    qd, an, ns, ar = struct.unpack("!HHHH", data[4:12])
+    off = 12
+    for _ in range(qd):
+        _, off = parse_name(data, off)
+        off += 4
+    for _ in range(an + ns + ar):
+        rname, off = parse_name(data, off)
+        rtype, _, _, rdlen = struct.unpack("!HHIH", data[off : off + 10])
+        off += 10
+        if rtype == 1 and rdlen == 4 and rname == target:
+            print(socket.inet_ntoa(data[off : off + 4]))
+            break
+        off += rdlen
+except OSError:
+    pass
+finally:
+    s.close()
+PY
+  fi
+}
+
+apply_peer_ip() {
+  local ip="$1" prev="" current=""
+  [[ -n "$ip" ]] || return 0
+  if [[ -f "$IP_STATE_FILE" ]]; then
+    prev="$(cat "$IP_STATE_FILE" 2>/dev/null || true)"
+  fi
+  [[ "$ip" == "$prev" ]] && return 0
+  current="$(lan-mouse cli list 2>/dev/null | awk -v id="$PEER_CLIENT_ID" '$1 == "id" && $2 == id ":" {print; exit}' || true)"
+  if [[ "$current" == *"ips: {${ip}}"* ]]; then
+    printf '%s\n' "$ip" > "$IP_STATE_FILE"
+    return 0
+  fi
+  if lan-mouse cli set-ips "$PEER_CLIENT_ID" "$ip" >/dev/null 2>&1; then
+    printf '%s\n' "$ip" > "$IP_STATE_FILE"
+    echo "lan-mouse-kvm: updated client $PEER_CLIENT_ID IP to $ip"
+  fi
+}
+
+sync_peer_ip() {
+  local delay="${1:-0}" host ip
+  if [[ "$delay" != "0" ]]; then
+    sleep "$delay"
+  fi
+  host="$(get_peer_host || true)"
+  [[ -n "$host" ]] || return 0
+  ip="$(resolve_peer_ipv4 "$host" || true)"
+  if [[ -n "$ip" ]]; then
+    apply_peer_ip "$ip"
+  fi
+}
 
 move_cursor() {
   local sig="$1" x="$2" y="$3"
@@ -42,7 +156,6 @@ reenter_mac() {
   move_cursor "$sig" "$EDGE_WARP_X" "$EDGE_WARP_Y"
 }
 
-RUNTIME_DIR="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}"
 if [[ -z "${WAYLAND_DISPLAY:-}" ]]; then
   echo "lan-mouse-kvm: WAYLAND_DISPLAY is not set; waiting for a Wayland session." >&2
   exit 1
@@ -56,6 +169,13 @@ if [[ ! -S "$RUNTIME_DIR/$WAYLAND_DISPLAY" ]]; then
   exit 1
 fi
 
+if command -v ip >/dev/null 2>&1; then
+  for _ in $(seq 1 30); do
+    ip -4 route show default 2>/dev/null | grep -q . && break
+    sleep 0.5
+  done
+fi
+
 while IFS= read -r line; do
   printf '%s\n' "$line"
   if [[ -f "$PAUSE_FILE" ]]; then
@@ -63,6 +183,16 @@ while IFS= read -r line; do
   fi
   now="$(date +%s)"
   case "$line" in
+    *"activated client ${PEER_CLIENT_ID}"*)
+      LAST_RESOLVE_TS="$now"
+      sync_peer_ip 0.5 &
+      ;;
+    *"failed to connect to"*|*"could not resolve"*)
+      if (( now - LAST_RESOLVE_TS >= 10 )); then
+        LAST_RESOLVE_TS="$now"
+        sync_peer_ip &
+      fi
+      ;;
     *"releasing capture: not connected"*)
       CONNECT_WAIT_UNTIL=$(( now + 10 ))
       ;;
@@ -92,6 +222,9 @@ while IFS= read -r line; do
       RECAPTURE_UNTIL=0
       NEED_RECAPTURE=0
       CONNECT_WAIT_UNTIL=0
+      if [[ "$line" =~ ([0-9]+\.[0-9]+\.[0-9]+\.[0-9]+):[0-9]+[[:space:]]+entered\ this\ device ]]; then
+        apply_peer_ip "${BASH_REMATCH[1]}" &
+      fi
       "$SWITCH_BIN" pc --no-warp >/dev/null 2>&1 &
       ;;
   esac

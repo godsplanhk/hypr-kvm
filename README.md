@@ -26,7 +26,9 @@ flowchart LR
   - Crossing from **Laptop → Arch** automatically flips the monitor to HDMI 1 and routes laptop keyboard/touchpad to Arch.
   - Crossing from **Arch → Laptop** (or pressing `SUPER + SHIFT + M`) flips the monitor to HDMI 2 and forwards PC keyboard & mouse to the laptop.
   - Pressing **`Ctrl + Alt + Backspace`** on your PC keyboard while controlling the laptop releases capture **and** flips the monitor back to Arch.
-- **Race-condition & hotplug resilience:**
+- **Race-condition, DHCP & hotplug resilience:**
+  - Waits for Wayland socket and LAN IPv4 route readiness on boot before launching `lan-mouse daemon`.
+  - Automatically self-heals the peer's IPv4 address via `lan-mouse cli set-ips` (using `getent`/mDNS `.local` resolution and authenticated inbound peer connections) so router DHCP lease changes do not break switching.
   - Automatically re-enters capture if the first edge-touch triggers a fresh DTLS handshake (`releasing capture: not connected` → `client (0) connected`).
   - Automatically re-captures after an HDMI hotplug blink (`compositor released mouse`) so your PC keyboard stays attached to the laptop.
   - Per-direction debounce cooldown prevents edge-jitter flicker.
@@ -68,12 +70,17 @@ Copy the snippet matching your Hyprland config format:
    ```
 3. Open `Lan Mouse.app` and grant **Accessibility** and **Input Monitoring** in **System Settings → Privacy & Security**.
 4. Exchange SHA-256 fingerprints between macOS and `~/.config/lan-mouse/config.toml` on Arch.
-5. In macOS `Lan Mouse.app`, add your Arch PC's LAN IP on the **opposite edge** (`right` if Arch has Mac on `left`) and toggle it **Active**.
-6. *(Optional)* Enable `.local` mDNS on Arch so `macbook.local` auto-resolves even if DHCP changes your Mac's IP:
+5. In macOS `Lan Mouse.app`, add your Arch PC's `.local` hostname (e.g., `hk.local`, once mDNS is enabled below) or LAN IP on the **opposite edge** (`right` if Arch has Mac on `left`) and toggle it **Active**.
+6. *(Recommended)* Enable `.local` mDNS on Arch via `systemd-resolved` + NetworkManager so both `lan-mouse` and macOS survive DHCP IP changes:
+   > **Note:** `lan-mouse` uses `hickory-resolver`, which queries `/etc/resolv.conf` directly and bypasses `/etc/nsswitch.conf` (`nss-mdns` / `avahi-daemon`). Using `systemd-resolved` as the local DNS stub (`127.0.0.53`) makes `.local` resolution work natively in `lan-mouse` and also advertises `<arch-hostname>.local` for your Mac. Even without this, `lan-mouse-kvm` automatically resolves `.local` peers via UDP mDNS and learns inbound peer IPs.
    ```bash
-   sudo pacman -S --needed nss-mdns
-   sudo sed -i 's/resolve \[!UNAVAIL=return\]/mdns_minimal [NOTFOUND=return] resolve [!UNAVAIL=return]/' /etc/nsswitch.conf
-   sudo systemctl enable --now avahi-daemon
+   sudo mkdir -p /etc/systemd/resolved.conf.d
+   printf '[Resolve]\nMulticastDNS=yes\n' | sudo tee /etc/systemd/resolved.conf.d/mdns.conf >/dev/null
+   sudo systemctl enable --now systemd-resolved.service
+   sudo ln -sf /run/systemd/resolve/stub-resolv.conf /etc/resolv.conf
+   # Replace "Wired connection 1" / enp37s0 with your active NetworkManager connection & interface:
+   sudo nmcli connection modify "Wired connection 1" connection.mdns 2
+   sudo nmcli device reapply enp37s0
    ```
 
 ## Controls Reference
